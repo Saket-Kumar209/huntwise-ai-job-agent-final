@@ -21,6 +21,33 @@ app.use(helmet());
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json({ limit: '2mb' }));
 app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
+
+let databaseReady;
+const connectDatabase = async () => {
+ if (mongoose.connection.readyState === 1) return;
+ if (!databaseReady) {
+  databaseReady = mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/ai_job_hunt_agent')
+   .then(async () => {
+    const count = await Job.countDocuments();
+    if (!count) await Job.insertMany(seedJobs.map(j => ({ ...j, source: 'Sample listing', isSample: true })));
+   })
+   .catch(error => {
+    databaseReady = undefined;
+    throw error;
+   });
+ }
+ await databaseReady;
+};
+
+app.use(async (_req, _res, next) => {
+ try {
+  await connectDatabase();
+  next();
+ } catch (error) {
+  next(error);
+ }
+});
+
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'AI Job Hunt Agent API', time: new Date().toISOString() }));
 app.use('/api/auth', authRoutes);
 app.use('/api/profile', profileRoutes);
@@ -46,16 +73,14 @@ const seedJobs = [
  {title:'Python Backend Intern',company:'API Harbor',location:'Mumbai, India',type:'Internship',workMode:'Hybrid',salary:'₹12,000–₹20,000/month',skills:['Python','FastAPI','REST API','SQL','Git','Testing'],description:'Develop and test REST APIs, validate requests, work with relational data and document service behavior.',url:'https://example.com/jobs/python-backend'}
 ];
 
-const start = async () => {
- try {
-  await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/ai_job_hunt_agent');
-  const count = await Job.countDocuments();
-  if (!count) await Job.insertMany(seedJobs.map(j => ({ ...j, source: 'Sample listing', isSample: true })));
-  const port = process.env.PORT || 5000;
-  app.listen(port, () => console.log(`API listening on http://localhost:${port}`));
- } catch (e) {
-  console.error('Could not connect to MongoDB. Check MONGO_URI.', e.message);
-  process.exit(1);
- }
-};
-start();
+if (!process.env.VERCEL) {
+ const port = process.env.PORT || 5000;
+ connectDatabase()
+  .then(() => app.listen(port, () => console.log(`API listening on http://localhost:${port}`)))
+  .catch(error => {
+   console.error('Could not connect to MongoDB. Check MONGO_URI.', error.message);
+   process.exit(1);
+  });
+}
+
+export default app;
